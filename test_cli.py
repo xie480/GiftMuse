@@ -1,0 +1,156 @@
+"""使用隔离目录、合成数据与真实进程验证 GiftMuse。"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent
+
+
+def fixture(name):
+    """按示例名加载新的 JSON 对象。"""
+    return json.loads((ROOT / "fixtures" / f"{name}.json").read_text(encoding="utf-8"))
+
+
+class AdvisorTests(unittest.TestCase):
+    """覆盖共享协议、私人历史、授权与送礼决策。"""
+
+    def setUp(self):
+        """为每个用例创建独立数据库并确认合成档案。"""
+        folder = tempfile.TemporaryDirectory(dir=os.environ["GIFTMUSE_TEST_DIR"])
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.db = self.folder / "test.sqlite"
+        self.save(fixture("person"))
+        self.save(fixture("occasion"))
+        self.request = fixture("plan")
+        self.now = datetime.now(timezone.utc)
+        for item in self.request["candidates"]:
+            item["checked_at"] = self.now.isoformat()
+
+    def cli(self, *args, data=None, fail=False, db=None):
+        """运行 CLI 并断言退出状态，返回解码结果或错误。"""
+        run = subprocess.run(
+            [sys.executable, "-B", ROOT / "giftmuse.py", "--db", db or self.db, *args],
+            input=json.dumps(data).encode(), capture_output=True, timeout=15,
+        )
+        self.assertNotIn(b"Traceback", run.stderr)
+        if fail:
+            self.assertNotEqual(run.returncode, 0)
+            return run.stderr
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def save(self, data, *args, fail=False):
+        """以私有来源确认一份文档，返回 CLI 结果。"""
+        return self.cli("import", "-", "--confirm", "--source", "PRIVATE", *args, data=data, fail=fail)
+
+    def test_exchange(self):
+        """双协议幂等往返，拒绝未授权操作、夹带字段和覆盖。"""
+        for name, key in (("person", "demo"), ("occasion", "day")):
+            obj = fixture(name)
+            self.assertEqual(self.save(obj)["status"], "unchanged")
+            self.cli("import", "-", "--source", "x", data=obj, fail=True)
+            output = self.folder / name
+            args = ("export", obj["schema"], key, output)
+            self.cli(*args, fail=True)
+            self.assertFalse(output.exists())
+            self.cli(*args, "--confirm")
+            self.assertEqual(json.loads(output.read_bytes()), obj)
+            self.cli(*args, "--confirm", fail=True)
+            self.save(dict(obj, token="hidden"), fail=True)
+        self.save(dict(fixture("occasion"), timezone="Moon/X"), fail=True)
+        self.save(dict(fixture("occasion"), date="2026-02-29"), fail=True)
+        self.save(dict(fixture("occasion"), person_id="other"), fail=True)
+        person = fixture("person")
+        person["person"]["interests"] = "wrong"
+        self.save(person, fail=True)
+        self.cli("history", person["schema"], "demo", db="relative.db", fail=True)
+        self.cli("history", person["schema"], "demo", db=ROOT / "private.db", fail=True)
+
+    def test_conflict(self):
+        """同版本竞争只接纳一个修改，保留旧值和证据。"""
+        person = fixture("person")
+        person["person"]["preferences"] = ["纸质"]
+        self.save(person, fail=True)
+
+        def edit(value):
+            """提交一份基于首版的更正并返回进程退出码。"""
+            obj = fixture("person")
+            obj["person"]["preferences"] = [value]
+            return subprocess.run(
+                [sys.executable, "-B", ROOT / "giftmuse.py", "--db", self.db, "import",
+                 "-", "--source", "feedback", "--confirm", "--replace", "1"],
+                input=json.dumps(obj).encode(), capture_output=True, timeout=15,
+            ).returncode
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(edit, ["A", "B"])), [0, 1])
+        history = self.cli("history", person["schema"], "demo")
+        self.assertEqual([row["source"] for row in history], ["PRIVATE", "feedback"])
+        self.assertEqual(history[0]["document"], fixture("person"))
+
+    def test_history(self):
+        """心愿提升排序，回执拦截重复，反馈不会擅改档案。"""
+        wish = fixture("wish")
+        wish["item"] = self.request["candidates"][1]["item"]
+        self.save(wish)
+        result = self.cli("plan", "-", data=self.request)
+        self.assertEqual(result["choices"][0]["candidate"]["item"], wish["item"])
+        self.assertEqual(len(result["choices"]), 2)
+        self.assertIn("禁忌或过敏：花生", result["rejected"][0]["blocked"])
+        self.save(fixture("receipt"))
+        result = self.cli("plan", "-", data=self.request)
+        self.assertEqual(len(result["choices"]), 1)
+        self.assertIn("已有送礼记录", result["rejected"][0]["blocked"][0])
+        self.assertEqual(len(self.cli("history", "relationship_profile_v1", "demo")), 1)
+
+    def test_budget(self):
+        """按分验证两个上限与一次性聚合授权。"""
+        item = self.request["candidates"][0]
+        item.update(price=9000, extras=1000)
+        result = self.cli("plan", "-", data=self.request)
+        self.assertEqual(result["choices"][0]["total"], 10000)
+        item.update(price=9001)
+        self.assertEqual(len(self.cli("plan", "-", data=self.request)["rejected"][0]["blocked"]), 2)
+        item.update(price=9000)
+        path = self.folder / "limit.json"
+        limit = dict(schema="finora_disposable_v1", currency="CNY", disposable=9999,
+                     as_of=self.now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat())
+        path.write_text(json.dumps(limit), encoding="utf-8")
+        args = ("plan", "-", "--finora", path)
+        self.cli(*args, data=self.request, fail=True)
+        result = self.cli(*args, "--allow-finora", data=self.request)
+        self.assertEqual(result["budget"], 9999)
+        self.assertIn("含附加费用超预算", result["rejected"][0]["blocked"])
+        path.write_text(json.dumps(dict(limit, transactions=[])), encoding="utf-8")
+        self.cli(*args, "--allow-finora", data=self.request, fail=True)
+
+    def test_evidence(self):
+        """覆盖未知成分、尺寸、来源与到货截止，保留实际到货。"""
+        item = self.request["candidates"][0]
+        item.update(size="M", risks=None, category="product", channel="fixture",
+                    url="https://shop.invalid/a", ready_by="2099-06-02", order_by="2020-01-01")
+        result = self.cli("plan", "-", data=self.request)
+        self.assertEqual(len(result["rejected"][0]["blocked"]), 5)
+        item.update(risks=[], size=None, arrived_on="2025-01-01")
+        args = ("plan", "-", "--trust-host", "shop.invalid")
+        self.assertEqual(len(self.cli(*args, data=self.request)["choices"]), 2)
+        item.update(url="https://shop.invalid.evil.invalid/a")
+        self.assertEqual(len(self.cli(*args, data=self.request)["choices"]), 1)
+        self.assertFalse(self.cli("plan", "-", data=fixture("plan"))["choices"])
+
+    def test_private_errors(self):
+        """日期库错误不能把输入原文泄漏到错误流。"""
+        error = self.save(dict(fixture("occasion"), date="PRIVATE_CONTENT"), fail=True)
+        self.assertNotIn(b"PRIVATE_CONTENT", error)
+        self.save(dict(fixture("wish"), evidence=" "), fail=True)
+        self.save(dict(fixture("wish"), confirmed_at="2099-01-01T00:00:00Z"), fail=True)
+        self.cli("plan", "-", data=dict(self.request, trusted_hosts=["shop.invalid"]), fail=True)
+        self.cli("plan", "-", data=dict(self.request, budget=True), fail=True)

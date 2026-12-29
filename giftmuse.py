@@ -19,10 +19,14 @@ KINDS = (PROFILE, OCCASION, WISH, RECEIPT)
 ROOT = Path(__file__).resolve().parent
 
 
+class InputError(ValueError):
+    """仅包含可显示诊断的本地输入错误。"""
+
+
 def require(condition, message):
     """条件不成立时抛出指定的输入错误，不回显私人内容。"""
     if not condition:
-        raise ValueError(message)
+        raise InputError(message)
 
 
 def fields(obj, names):
@@ -33,6 +37,8 @@ def fields(obj, names):
 def string(value):
     """检查非空且无首尾空白的文本，返回原值。"""
     require(isinstance(value, str) and value.strip() == value and value, "需要非空文本")
+    require(value.isprintable(), "文本不能包含控制字符")
+    value.encode("utf-8")
     return value
 
 
@@ -164,18 +170,20 @@ def normalize(value):
 def evidence(candidate, hosts, today, zone):
     """按渠道、用户认可域名和核验时间返回来源问题，不访问链接。"""
     url = candidate["url"]
+    if url is not None:
+        string(url)
     if candidate["channel"] == "自备":
         require(url is None and candidate["category"] != "product", "自备仅限无链接的非商品")
     else:
         if not url:
             return "缺少来源"
-        link = urlsplit(string(url))
+        link = urlsplit(url)
         if (link.scheme != "https" or not link.hostname or link.hostname not in hosts
                 or link.username is not None or link.port not in (None, 443)
                 or "\\" in url or any(char.isspace() for char in url)):
             return "来源未获认可"
     checked = candidate["checked_at"]
-    if not checked or timestamp(checked).astimezone(zone).date() != today:
+    if checked is None or timestamp(checked).astimezone(zone).date() != today:
         return "需当日复核来源、费用与进度"
     return None
 
@@ -219,6 +227,9 @@ def evaluate(candidate, person, occasion, records, request, budget, today, zone)
         blocks.append(issue)
     arrived = candidate["arrived_on"]
     deadline = day(occasion["date"])
+    for key in ("ready_by", "order_by"):
+        if candidate[key] is not None:
+            day(candidate[key])
     if arrived is not None:
         require(day(arrived) <= today, "实际到货日不能在未来")
     else:
@@ -247,9 +258,9 @@ def evaluate(candidate, person, occasion, records, request, budget, today, zone)
     return dict(candidate=candidate, total=total, reasons=list(dict.fromkeys(matches)), blocked=blocks)
 
 
-def plan(db, request, limit):
+def plan(db, request, limit, hosts):
     """按纪念日所在时区筛选互斥选项，可用授权的单笔聚合额度收紧预算。"""
-    fields(request, "person_id occasion_id budget currency item_cap size trusted_hosts candidates")
+    fields(request, "person_id occasion_id budget currency item_cap size candidates")
     person_id = string(request["person_id"])
     occasion = latest(db, OCCASION, string(request["occasion_id"]))
     require(occasion and occasion["person_id"] == person_id, "纪念日与档案不匹配")
@@ -260,7 +271,7 @@ def plan(db, request, limit):
     budget = amount(request["budget"])
     amount(request["item_cap"])
     require(re.fullmatch("[A-Z]{3}", string(request["currency"])), "需要三字母币种")
-    strings(request["trusted_hosts"])
+    request["trusted_hosts"] = hosts
     if request["size"] is not None:
         string(request["size"])
     if limit is not None:
@@ -303,15 +314,16 @@ def plan(db, request, limit):
 
 def execute(db, args):
     """在同一快照内执行命令，返回可序列化结果。"""
+    incoming = read_json(args.file) if args.command == "import" else None
     db.execute("BEGIN IMMEDIATE" if args.command == "import" else "BEGIN")
     db.execute("""CREATE TABLE IF NOT EXISTS revisions(
         rev INTEGER PRIMARY KEY, kind TEXT, key TEXT, owner TEXT,
         body TEXT, source TEXT, confirmed_at TEXT)""")
     if args.command == "import":
-        return save(db, read_json(args.file), args.source, args.replace)
+        return save(db, incoming, args.source, args.replace)
     if args.command == "plan":
         limit = read_json(args.finora) if args.finora else None
-        return plan(db, read_json(args.file), limit)
+        return plan(db, read_json(args.file), limit, args.trust_host)
     obj = latest(db, args.kind, args.id)
     require(obj, "记录不存在")
     if args.command == "history":
@@ -346,12 +358,16 @@ def main():
         if name == "export":
             sub.add_argument("output")
         if name == "plan":
+            sub.add_argument("--trust-host", action="append", default=[])
             sub.add_argument("--finora")
             sub.add_argument("--allow-finora", action="store_true")
     args = parser.parse_args()
     if args.command == "plan":
         require(bool(args.finora) == args.allow_finora, "Finora 文件与单次授权须同时指定")
-    with closing(sqlite3.connect(external(args.db))) as db, db:
+    database = external(args.db)
+    require(database.suffix in (".sqlite", ".db", ".sqlite3"), "请指定独立的 SQLite 数据文件")
+    require(args.command == "import" or database.is_file(), "数据库不存在")
+    with closing(sqlite3.connect(database)) as db, db:
         result = execute(db, args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -364,5 +380,7 @@ if __name__ == "__main__":
         main()
     except (OSError, sqlite3.Error, ZoneInfoNotFoundError, UnicodeError, RecursionError):
         sys.exit("无法处理文件、数据库、编码或时区，请检查输入")
-    except ValueError as error:
+    except InputError as error:
         sys.exit(str(error))
+    except (ValueError, OverflowError):
+        sys.exit("格式无效，请核对 JSON、日期、时间及链接")
