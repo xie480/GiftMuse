@@ -8,6 +8,7 @@ import sys
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PROFILE = "relationship_profile_v1"
@@ -146,6 +147,160 @@ def save(db, obj, source, expected):
     return {"status": "confirmed", "revision": cursor.lastrowid}
 
 
+CATEGORIES = ("product", "handmade", "experience", "surprise")
+
+
+def amount(value):
+    """验证以最小货币单位输入的非负整数，排除布尔值。"""
+    require(type(value) is int and value >= 0, "金额须为非负整数")
+    return value
+
+
+def normalize(value):
+    """统一大小写和空白，便于对照记录与禁忌。"""
+    return "".join(value.casefold().split())
+
+
+def evidence(candidate, hosts, today, zone):
+    """按渠道、用户认可域名和核验时间返回来源问题，不访问链接。"""
+    url = candidate["url"]
+    if candidate["channel"] == "自备":
+        require(url is None and candidate["category"] != "product", "自备仅限无链接的非商品")
+    else:
+        if not url:
+            return "缺少来源"
+        link = urlsplit(string(url))
+        if (link.scheme != "https" or not link.hostname or link.hostname not in hosts
+                or link.username is not None or link.port not in (None, 443)
+                or "\\" in url or any(char.isspace() for char in url)):
+            return "来源未获认可"
+    checked = candidate["checked_at"]
+    if not checked or timestamp(checked).astimezone(zone).date() != today:
+        return "需当日复核来源、费用与进度"
+    return None
+
+
+def evaluate(candidate, person, occasion, records, request, budget, today, zone):
+    """逐项检查硬约束并根据明确的匹配信息给单个备选排序。"""
+    fields(candidate, "item category tags risks size price extras currency channel url checked_at ready_by arrived_on order_by")
+    item = string(candidate["item"])
+    category = candidate["category"]
+    require(category in CATEGORIES, "未知礼物类型")
+    string(candidate["channel"])
+    tags = candidate["tags"]
+    strings(tags)
+    risks = candidate["risks"]
+    blocks = []
+    if risks is None:
+        blocks.append("成分或风险未确认")
+        risks = []
+    strings(risks)
+    searchable = [normalize(v) for v in [item, *tags, *risks]]
+    for taboo in person["taboos"]:
+        if any(normalize(taboo) in value for value in searchable):
+            blocks.append("禁忌或过敏：" + taboo)
+    if candidate["size"] is not None:
+        if string(candidate["size"]) != request["size"]:
+            blocks.append("尺寸不符或未知")
+    price, extras = candidate["price"], candidate["extras"]
+    total = None
+    if string(candidate["currency"]) != request["currency"]:
+        blocks.append("币种不符")
+    if price is None or extras is None:
+        blocks.append("费用不完整")
+    else:
+        total = amount(price) + amount(extras)
+        if price > request["item_cap"]:
+            blocks.append("单价过高")
+        if total > budget:
+            blocks.append("含附加费用超预算")
+    issue = evidence(candidate, request["trusted_hosts"], today, zone)
+    if issue:
+        blocks.append(issue)
+    arrived = candidate["arrived_on"]
+    deadline = day(occasion["date"])
+    if arrived is not None:
+        require(day(arrived) <= today, "实际到货日不能在未来")
+    else:
+        estimate = candidate["ready_by"]
+        if not estimate or not today <= day(estimate) <= deadline:
+            blocks.append("预计到货或完成时间未知、已过或太晚")
+        cutoff = candidate["order_by"]
+        if candidate["channel"] != "自备" and (not cutoff or day(cutoff) < today):
+            blocks.append("下单或预约截止日未知或已过")
+    matches = []
+    for record in records:
+        if normalize(item) == normalize(record["item"]):
+            if record["schema"] == RECEIPT:
+                blocks.append("已有送礼记录：" + record["date"])
+            else:
+                matches.append("已确认心愿")
+    for label, values in (
+        ("关系", [person["relationship"]]),
+        ("场合", [occasion["occasion_type"]]),
+        ("兴趣", person["interests"]),
+        ("偏好", person["preferences"]),
+    ):
+        for value in values:
+            if normalize(value) in searchable:
+                matches.append(label + "：" + value)
+    return dict(candidate=candidate, total=total, reasons=list(dict.fromkeys(matches)), blocked=blocks)
+
+
+def plan(db, request, limit):
+    """按纪念日所在时区筛选互斥选项，可用授权的单笔聚合额度收紧预算。"""
+    fields(request, "person_id occasion_id budget currency item_cap size trusted_hosts candidates")
+    person_id = string(request["person_id"])
+    occasion = latest(db, OCCASION, string(request["occasion_id"]))
+    require(occasion and occasion["person_id"] == person_id, "纪念日与档案不匹配")
+    person = latest(db, PROFILE, person_id)["person"]
+    zone = ZoneInfo(occasion["timezone"])
+    today = datetime.now(zone).date()
+    require(day(occasion["date"]) >= today, "纪念日已过")
+    budget = amount(request["budget"])
+    amount(request["item_cap"])
+    require(re.fullmatch("[A-Z]{3}", string(request["currency"])), "需要三字母币种")
+    strings(request["trusted_hosts"])
+    if request["size"] is not None:
+        string(request["size"])
+    if limit is not None:
+        fields(limit, "schema currency disposable as_of")
+        require(limit["schema"] == "finora_disposable_v1" and limit["currency"] == request["currency"]
+                and day(limit["as_of"]) == today, "聚合额度版本、币种或日期不匹配")
+        budget = min(budget, amount(limit["disposable"]))
+    rows = db.execute(
+        """SELECT body FROM revisions WHERE rev IN (
+           SELECT max(rev) FROM revisions WHERE owner=? AND kind IN (?,?) GROUP BY kind,key)""",
+        (person_id, WISH, RECEIPT),
+    )
+    records = [json.loads(row[0]) for row in rows]
+    candidates = request["candidates"]
+    require(isinstance(candidates, list) and candidates, "请提供候选")
+    options, rejected = [], []
+    seen = set()
+    for candidate in candidates:
+        result = evaluate(candidate, person, occasion, records, request, budget, today, zone)
+        key = normalize(candidate["item"])
+        require(key not in seen, "候选重名")
+        seen.add(key)
+        if not result["reasons"]:
+            result["blocked"].append("缺少个性化依据")
+        if result["blocked"]:
+            rejected.append(result)
+        else:
+            options.append(result)
+
+    def priority(option):
+        """优先心愿，再按匹配数和含费用总价排序。"""
+        return ("已确认心愿" not in option["reasons"], -len(option["reasons"]), option["total"])
+
+    options.sort(key=priority)
+    return dict(budget=budget, currency=request["currency"], deadline=occasion["date"],
+                timezone=occasion["timezone"], choices=options, rejected=rejected,
+                note="按提供的证据排序，仅选一项，第二项起为备选。未联网核实，不保证送达。"
+                     if len(options) >= 2 else "暂无合格备选，请补充自备方案。未联网核实，不保证送达。")
+
+
 def execute(db, args):
     """在同一快照内执行命令，返回可序列化结果。"""
     db.execute("BEGIN IMMEDIATE" if args.command == "import" else "BEGIN")
@@ -154,6 +309,9 @@ def execute(db, args):
         body TEXT, source TEXT, confirmed_at TEXT)""")
     if args.command == "import":
         return save(db, read_json(args.file), args.source, args.replace)
+    if args.command == "plan":
+        limit = read_json(args.finora) if args.finora else None
+        return plan(db, read_json(args.file), limit)
     obj = latest(db, args.kind, args.id)
     require(obj, "记录不存在")
     if args.command == "history":
@@ -173,11 +331,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--db", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("import", "export", "history"):
+    for name in ("import", "export", "history", "plan"):
         sub = commands.add_parser(name, allow_abbrev=False)
         if name in ("import", "export"):
             sub.add_argument("--confirm", action="store_true", required=True)
-        if name == "import":
+        if name in ("import", "plan"):
             sub.add_argument("file")
         else:
             sub.add_argument("kind", choices=KINDS if name == "history" else (PROFILE, OCCASION))
@@ -187,7 +345,12 @@ def main():
             sub.add_argument("--replace", type=int)
         if name == "export":
             sub.add_argument("output")
+        if name == "plan":
+            sub.add_argument("--finora")
+            sub.add_argument("--allow-finora", action="store_true")
     args = parser.parse_args()
+    if args.command == "plan":
+        require(bool(args.finora) == args.allow_finora, "Finora 文件与单次授权须同时指定")
     with closing(sqlite3.connect(external(args.db))) as db, db:
         result = execute(db, args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
