@@ -1,0 +1,205 @@
+"""GiftMuse 本地顾问。只读取指定的 JSON，不访问网络。"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import date, datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+PROFILE = "relationship_profile_v1"
+OCCASION = "relationship_occasion_v1"
+WISH = "gift_wish_v1"
+RECEIPT = "gift_receipt_v1"
+KINDS = (PROFILE, OCCASION, WISH, RECEIPT)
+ROOT = Path(__file__).resolve().parent
+
+
+def require(condition, message):
+    """条件不成立时抛出指定的输入错误，不回显私人内容。"""
+    if not condition:
+        raise ValueError(message)
+
+
+def fields(obj, names):
+    """验证对象键集，拒绝夹带未授权字段。"""
+    require(isinstance(obj, dict) and set(obj) == set(names.split()), "字段不匹配，参见 README")
+
+
+def string(value):
+    """检查非空且无首尾空白的文本，返回原值。"""
+    require(isinstance(value, str) and value.strip() == value and value, "需要非空文本")
+    return value
+
+
+def strings(values):
+    """验证文本数组，允许显式空数组。"""
+    require(isinstance(values, list), "需要数组")
+    for value in values:
+        string(value)
+
+
+def day(value):
+    """严格解析公历日期，返回 date。"""
+    result = date.fromisoformat(string(value))
+    require(result.isoformat() == value, "日期需要 YYYY-MM-DD")
+    return result
+
+
+def timestamp(value):
+    """解析带偏移量的事实时间，拒绝未来时间。"""
+    result = datetime.fromisoformat(string(value))
+    require(result.tzinfo and result <= datetime.now(timezone.utc), "时间须含时区且不能在未来")
+    return result
+
+
+def unique(pairs):
+    """将 JSON 键值对转为字典，重名键会导致歧义。"""
+    result = dict(pairs)
+    require(len(result) == len(pairs), "重复 JSON 键")
+    return result
+
+
+def external(raw):
+    """返回包外本地绝对路径，拒绝网络共享与包内写入。"""
+    path = Path(raw)
+    require(path.is_absolute() and not raw.startswith(("//", "\\\\")), "需要本地绝对路径")
+    path = path.resolve()
+    require(not path.is_relative_to(ROOT), "资料请存放在包外")
+    return path
+
+
+def read_json(raw):
+    """从标准输入或指定文件读取单份 UTF-8 JSON 对象。"""
+    data = sys.stdin.buffer.read() if raw == "-" else external(raw).read_bytes()
+    obj = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    require(isinstance(obj, dict), "需要 JSON 对象")
+    return obj
+
+
+def identify(obj):
+    """校验交换或私有记录，返回协议、稳定标识与档案归属。"""
+    kind = obj.get("schema")
+    require(kind in KINDS, "不支持的版本")
+    if kind == PROFILE:
+        fields(obj, "schema person")
+        person = obj["person"]
+        fields(person, "id display_name relationship interests preferences taboos")
+        for key in ("interests", "preferences", "taboos"):
+            strings(person[key])
+        string(person["display_name"])
+        string(person["relationship"])
+        return kind, string(person["id"]), person["id"]
+
+    if kind == OCCASION:
+        fields(obj, "schema person_id occasion_id title date timezone occasion_type preparation_status")
+        for value in obj.values():
+            string(value)
+        day(obj["date"])
+        ZoneInfo(obj["timezone"])
+        return kind, obj["occasion_id"], obj["person_id"]
+
+    if kind == WISH:
+        fields(obj, "schema person_id id item evidence confirmed_at")
+        timestamp(obj["confirmed_at"])
+    else:
+        fields(obj, "schema person_id id item date feedback evidence")
+        day(obj["date"])
+    for value in obj.values():
+        string(value)
+    return kind, obj["id"], obj["person_id"]
+
+
+def latest(db, kind, key):
+    """按协议与标识查当前文档，缺失时返回 None。"""
+    row = db.execute(
+        "SELECT body FROM revisions WHERE kind=? AND key=? ORDER BY rev DESC LIMIT 1",
+        (kind, key),
+    ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save(db, obj, source, expected):
+    """在写事务中检查归属及预期版本，返回新版本或幂等结果。"""
+    kind, key, owner = identify(obj)
+    if kind != PROFILE:
+        require(latest(db, PROFILE, owner), "请先确认档案")
+    current = db.execute(
+        "SELECT rev,owner,body FROM revisions WHERE kind=? AND key=? ORDER BY rev DESC LIMIT 1",
+        (kind, key),
+    ).fetchone()
+    if current:
+        rev, old_owner, body = current
+        require(old_owner == owner, "不能转移记录归属")
+        if json.loads(body) == obj:
+            return {"status": "unchanged", "revision": rev}
+        require(expected == rev, f"冲突，请审阅 history 后确认 --replace {rev}")
+    else:
+        require(expected is None, "无可替换记录")
+    cursor = db.execute(
+        "INSERT INTO revisions(kind,key,owner,body,source,confirmed_at) VALUES(?,?,?,?,?,?)",
+        (kind, key, owner, json.dumps(obj), string(source), datetime.now(timezone.utc).isoformat()),
+    )
+    return {"status": "confirmed", "revision": cursor.lastrowid}
+
+
+def execute(db, args):
+    """在同一快照内执行命令，返回可序列化结果。"""
+    db.execute("BEGIN IMMEDIATE" if args.command == "import" else "BEGIN")
+    db.execute("""CREATE TABLE IF NOT EXISTS revisions(
+        rev INTEGER PRIMARY KEY, kind TEXT, key TEXT, owner TEXT,
+        body TEXT, source TEXT, confirmed_at TEXT)""")
+    if args.command == "import":
+        return save(db, read_json(args.file), args.source, args.replace)
+    obj = latest(db, args.kind, args.id)
+    require(obj, "记录不存在")
+    if args.command == "history":
+        rows = db.execute(
+            "SELECT rev,source,confirmed_at,body FROM revisions WHERE kind=? AND key=? ORDER BY rev",
+            (args.kind, args.id),
+        )
+        return [dict(revision=r, source=s, confirmed_at=t, document=json.loads(b)) for r, s, t, b in rows]
+    identify(obj)
+    with external(args.output).open("x", encoding="utf-8") as target:
+        json.dump(obj, target, ensure_ascii=False, indent=2)
+    return {"status": "exported"}
+
+
+def main():
+    """解析 CLI 参数并处理预期错误，失败返回非零退出码。"""
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--db", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("import", "export", "history"):
+        sub = commands.add_parser(name, allow_abbrev=False)
+        if name in ("import", "export"):
+            sub.add_argument("--confirm", action="store_true", required=True)
+        if name == "import":
+            sub.add_argument("file")
+        else:
+            sub.add_argument("kind", choices=KINDS if name == "history" else (PROFILE, OCCASION))
+            sub.add_argument("id")
+        if name == "import":
+            sub.add_argument("--source", required=True)
+            sub.add_argument("--replace", type=int)
+        if name == "export":
+            sub.add_argument("output")
+    args = parser.parse_args()
+    with closing(sqlite3.connect(external(args.db))) as db, db:
+        result = execute(db, args)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    if os.name == "posix":
+        os.umask(0o077)
+    try:
+        main()
+    except (OSError, sqlite3.Error, ZoneInfoNotFoundError, UnicodeError, RecursionError):
+        sys.exit("无法处理文件、数据库、编码或时区，请检查输入")
+    except ValueError as error:
+        sys.exit(str(error))
