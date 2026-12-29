@@ -1,15 +1,15 @@
 """GiftMuse 本地顾问。只读取指定的 JSON，不访问网络。"""
 import argparse
 import json
-import os
 import re
 import sqlite3
 import sys
-from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from vault import VaultError, vault
 
 PROFILE = "relationship_profile_v1"
 OCCASION = "relationship_occasion_v1"
@@ -312,9 +312,8 @@ def plan(db, request, limit, hosts):
                      if len(options) >= 2 else "暂无合格备选，请补充自备方案。未联网核实，不保证送达。")
 
 
-def execute(db, args):
+def execute(db, args, incoming):
     """在同一快照内执行命令，返回可序列化结果。"""
-    incoming = read_json(args.file) if args.command == "import" else None
     db.execute("BEGIN IMMEDIATE" if args.command == "import" else "BEGIN")
     db.execute("""CREATE TABLE IF NOT EXISTS revisions(
         rev INTEGER PRIMARY KEY, kind TEXT, key TEXT, owner TEXT,
@@ -366,21 +365,20 @@ def main():
         require(bool(args.finora) == args.allow_finora, "Finora 文件与单次授权须同时指定")
     database = external(args.db)
     require(database.suffix in (".sqlite", ".db", ".sqlite3"), "请指定独立的 SQLite 数据文件")
-    require(args.command == "import" or database.is_file(), "数据库不存在")
-    with closing(sqlite3.connect(database)) as db, db:
-        result = execute(db, args)
+    writing = args.command == "import"
+    incoming = read_json(args.file) if writing else None
+    with vault(database, writing) as db:
+        result = execute(db, args, incoming)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    if os.name == "posix":
-        os.umask(0o077)
     try:
         main()
     except (OSError, sqlite3.Error, ZoneInfoNotFoundError, UnicodeError, RecursionError):
         sys.exit("无法处理文件、数据库、编码或时区，请检查输入")
-    except InputError as error:
+    except (InputError, VaultError) as error:
         sys.exit(str(error))
     except (ValueError, OverflowError):
         sys.exit("格式无效，请核对 JSON、日期、时间及链接")

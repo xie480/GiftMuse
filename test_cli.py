@@ -1,6 +1,7 @@
 """使用隔离目录、合成数据与真实进程验证 GiftMuse。"""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -154,3 +155,50 @@ class AdvisorTests(unittest.TestCase):
         self.save(dict(fixture("wish"), confirmed_at="2099-01-01T00:00:00Z"), fail=True)
         self.cli("plan", "-", data=dict(self.request, trusted_hosts=["shop.invalid"]), fail=True)
         self.cli("plan", "-", data=dict(self.request, budget=True), fail=True)
+
+    def test_sealed_history(self):
+        """检查整个库和旁文件不含明文，再经新进程恢复历史与共享档案。"""
+        person = fixture("person")
+        owner = "private-id-782036"
+        person["person"].update(id=owner, display_name="合成化名星河")
+        self.save(person)
+        wish = dict(fixture("wish"), person_id=owner, item="星轨手册", evidence="private-evidence")
+        receipt = dict(fixture("receipt"), person_id=owner, feedback="合成反馈喜欢纸张")
+        self.save(wish)
+        rev = self.save(receipt)["revision"]
+        changed = dict(receipt, feedback="修正反馈喜欢木材")
+        self.save(changed, "--replace", str(rev))
+        sealed = self.db.read_bytes()
+        self.assertEqual(self.save(changed)["status"], "unchanged")
+        self.assertEqual(self.db.read_bytes(), sealed)
+        for path in self.folder.iterdir():
+            raw = path.read_bytes()
+            for text in (owner, "合成化名星河", wish["item"], wish["evidence"], receipt["feedback"],
+                         changed["feedback"], "PRIVATE", "gift_receipt_v1", "SQLite format 3"):
+                for value in (text.encode(), text.encode("utf-16-le"), json.dumps(text)[1:-1].encode()):
+                    self.assertNotIn(value, raw)
+        history = self.cli("history", receipt["schema"], receipt["id"])
+        self.assertEqual([entry["document"] for entry in history], [receipt, changed])
+        self.assertEqual(self.cli("history", wish["schema"], wish["id"])[0]["document"], wish)
+        output = self.folder / "handoff.json"
+        self.cli("export", person["schema"], owner, output, "--confirm")
+        self.assertEqual(json.loads(output.read_bytes()), person)
+
+    def test_legacy_and_corruption(self):
+        """已有明文、截断及损坏文件都必须原样保留，禁止导出。"""
+        legacy = self.folder / "legacy.sqlite"
+        connection = sqlite3.connect(legacy)
+        try:
+            connection.execute("CREATE TABLE revisions (rev INTEGER PRIMARY KEY, kind, key, owner, body, source, confirmed_at)")
+        finally:
+            connection.close()
+        raw = self.db.read_bytes()
+        broken = bytearray(raw)
+        broken[len(raw) // 2] ^= 1
+        for content in (legacy.read_bytes(), b"", raw[:-1], raw + b"extra", bytes(broken)):
+            legacy.write_bytes(content)
+            self.cli("import", "-", "--source", "new", "--confirm", data=fixture("person"), db=legacy, fail=True)
+            self.assertEqual(legacy.read_bytes(), content)
+            output = self.folder / "blocked.json"
+            self.cli("export", "relationship_profile_v1", "demo", output, "--confirm", db=legacy, fail=True)
+            self.assertFalse(output.exists())
