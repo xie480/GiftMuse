@@ -1,6 +1,14 @@
 # GiftMuse · A personal gift adviser
 
-[简体中文](README.md) · [Agent guide in Chinese](SKILL.md) · [Candidate file](fixtures/plan.json) · [CLI tests](test_cli.py)
+[简体中文](README.md) · [Quick start](#try-it-locally) · [Inputs](#prepare-a-recommendation) · [Privacy](#control-the-handoff) · [Tests](#verification)
+
+[Agent guide in Chinese](SKILL.md) · [Candidate file](fixtures/plan.json) · [CLI tests](test_cli.py)
+
+| Goal | What GiftMuse does |
+|---|---|
+| Find a gift | Ranks products, handmade gifts, experiences and surprises against wishes and context |
+| Catch problems | Checks repeats, taboos, size, total cost, sources and deadlines |
+| Keep feedback private | Encrypts history for the current Windows user and shares individual profiles or occasions with consent |
 
 A friend enjoys photography, wants a handmade album and avoids peanuts. What if you already gave them an album last year? GiftMuse flags the repeat, explains why peanut cookies are out and keeps a photo walk on the shortlist.
 
@@ -8,7 +16,7 @@ A friend enjoys photography, wants a handmade album and avoids peanuts. What if 
 
 ## Try it locally
 
-Use the local source tree or clone [GiftMuse](https://github.com/xie480/GiftMuse) once published. Open PowerShell in the folder containing `giftmuse.py`. Use Python 3.11+ with SQLite and IANA time zone data. If the time zone check fails, run `python -m pip install tzdata` in your own environment and retry. No installed Skill, EverDate or Finora is required.
+Use the local source tree or clone [GiftMuse](https://github.com/xie480/GiftMuse) once published. Open PowerShell in the folder containing `giftmuse.py`. Use Windows and Python 3.11+ with SQLite serialization and deserialization support and IANA time zone data. If the time zone check fails, run `python -m pip install tzdata` in your own environment and retry. No installed Skill, EverDate or Finora is required.
 
 Copy the synthetic examples from the repository's relative `fixtures/` directory to a fresh external directory. The confirmations below apply only to demo records.
 
@@ -69,7 +77,13 @@ Reimports return `unchanged`. For conflicts, review `history SCHEMA ID` and appe
 
 **Finora** · Manual budget is the default. With separate permission, supply only a daily aggregate such as `{"schema":"finora_disposable_v1","currency":"CNY","disposable":8000,"as_of":"2099-05-30"}` with today's date in the event zone. Append `--finora "$dir\limit.json" --allow-finora` to plan. The lower limit wins. No ledger access or aggregate persistence. This receiving format has not been tested with a Finora exporter.
 
-**Privacy** · SQLite, exports and revisions are plaintext. Corrections retain previous versions. Restrict folder access. Avoid synced directories, shared terminals, credentials in URLs and personal identifiers in shell arguments. Keep history and plan output private. No chat scanning, seller contact, buying or scheduled monitoring.
+### What the vault protects
+
+The .sqlite suffix is retained for CLI compatibility. SQLite runs in memory. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects each complete snapshot for the current user, including IDs, indexes, sources, wishes, feedback and prior revisions. An empty .lock file coordinates processes. File names, sizes and modification times remain visible.
+
+**Choose a fresh path.** Existing plaintext SQLite databases, empty files, damaged vaults and decryption failures are rejected. Nothing is automatically migrated, overwritten or deleted. Legacy databases remain plaintext. Recovery normally requires the original Windows account and machine. Protocol exports omit private history.
+
+Other processes under that account may decrypt the file. This does not prevent whole-file rollback or protect memory, paging, arguments, input JSON, terminal output or **authorized plaintext JSON exports**. Restrict folder access. Avoid synced directories, shared terminals, credentials in URLs and personal identifiers in shell arguments. Keep history and plan output private. No chat scanning, seller contact, buying or scheduled monitoring.
 
 ## Verification
 
@@ -80,6 +94,6 @@ $env:GIFTMUSE_TEST_DIR = $dir
 python -B -m unittest -v
 ```
 
-Six synthetic CLI tests passed on Windows with Python 3.13.7, covering exchange, concurrent corrections, privacy, wishes, receipts, costs, sources and dates. No live shopping, personal records or cross-project acceptance tests were involved.
+Eight synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, costs, sources and dates. No live shopping, personal records or cross-project acceptance tests were involved.
 
 Design references include person-centered records in [Monica](https://github.com/monicahq/monica) and explicit wishes in [Wishlist](https://github.com/cmintey/wishlist). No code or assets were imported.

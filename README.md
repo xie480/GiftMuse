@@ -1,6 +1,14 @@
 # GiftMuse · 送礼顾问
 
-[English](README.en.md) · [Agent 工作指引](SKILL.md) · [候选示例](fixtures/plan.json) · [回归用例](test_cli.py)
+[English](README.en.md) · [快速运行](#从空库走一遍) · [填写方案](#换成自己的方案) · [隐私与交换](#谁可以看到哪些数据) · [验证](#验证范围)
+
+[Agent 工作指引](SKILL.md) · [候选示例](fixtures/plan.json) · [回归用例](test_cli.py)
+
+| 你想做什么 | GiftMuse 能帮你做什么 |
+|---|---|
+| 挑一份合适的礼物 | 按心愿、关系和场合排列商品、手作、体验及惊喜方案 |
+| 避免重复或超支 | 核对历史、忌讳、尺码、含运税总价、来源和截止日期 |
+| 留下反馈，控制分享 | Windows 当前用户加密保存历史，逐份授权导出档案或纪念日 |
 
 小禾喜欢摄影，提过想要一本手工相册，也不能吃花生。如果去年已经送过相册，今年还要再送吗？
 
@@ -8,7 +16,7 @@ GiftMuse 会把相册列入重复清单，指出花生饼干触碰了哪条禁�
 
 ## 从空库走一遍
 
-使用本地源码即可，发布后也可从 [GiftMuse](https://github.com/xie480/GiftMuse) 克隆。进入含 `giftmuse.py` 的目录。准备 Python 3.11+、SQLite 和 IANA 时区数据。以下为 Windows PowerShell 示例。若首条时区检查失败，在自己的 Python 环境中运行 `python -m pip install tzdata` 再试。CLI 无需安装 Skill，也无需 EverDate 或 Finora。
+使用本地源码即可，发布后也可从 [GiftMuse](https://github.com/xie480/GiftMuse) 克隆。进入含 `giftmuse.py` 的目录。准备 Windows、Python 3.11+（SQLite 须支持 serialize 和 deserialize） 和 IANA 时区数据。以下为 Windows PowerShell 示例。若首条时区检查失败，在自己的 Python 环境中运行 `python -m pip install tzdata` 再试。CLI 无需安装 Skill，也无需 EverDate 或 Finora。
 
 先把仓库相对路径 `fixtures/` 下的合成资料复制到包外新目录。以下授权仅用于示例。
 
@@ -69,7 +77,13 @@ python -B giftmuse.py --db $db import "$dir\shared-person.json" --source EverDat
 
 重复导入返回 `unchanged`。同 ID 内容不同会停止。用 `history 协议名 ID` 查看各版，只有本人认可差异后才能在 import 追加 `--replace 当前版本号`。版本已变化会再次拒绝。输出文件不能已存在。
 
-**隐私提醒**　SQLite、导出文件和历史均为明文，更正会保留旧值。限制目录权限，避免同步盘、共享终端、带令牌链接和含真实身份的命令参数。不要把整库、history 或 plan 输出发给第三方。工具不会自动读聊天、联系商家、购买或监控。
+### 私库加密边界
+
+虽然示例沿用 .sqlite 后缀，磁盘文件是 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 当前用户密文。SQLite 在内存中运行。每次新增修订都会加密整个快照，包括稳定 ID、索引、来源、心愿、反馈和历史旧值。同目录的 .lock 空文件用于进程互斥，文件名、大小和修改时间仍可见。
+
+**请用新的文件名建库。** 已有明文 SQLite、空文件、损坏或无法解密的库都会被拒绝，不自动迁移、覆盖或删除。旧库仍是明文。通常需要原电脑和原 Windows 账户才能恢复。更换设备前请考虑恢复限制，协议导出不包含完整历史。
+
+同账户运行的程序也可能解密文件。该方案不防整库回滚，不保护进程内存、系统换页、命令参数、输入 JSON、终端输出或**授权导出的明文 JSON**。限制目录权限，避免同步盘、共享终端、带令牌链接和含真实身份的命令参数。不要把整库、history 或 plan 输出发给第三方。工具不会自动读聊天、联系商家、购买或监控。
 
 ## 验证范围
 
@@ -80,6 +94,6 @@ $env:GIFTMUSE_TEST_DIR = $dir
 python -B -m unittest -v
 ```
 
-Windows、Python 3.13.7 下 6 组真实 CLI 合成测试通过，覆盖协议往返、竞争更正、隐私、心愿与回执、预算和来源时限。未进行线上购物、真实用户资料测试或跨项目联合验收。
+Windows、Python 3.13.7 下 8 组真实 CLI 合成测试通过，覆盖密文抽查、跨进程恢复、旧库与损坏文件拒写、协议往返、竞争更正、隐私、心愿与回执、预算和来源时限。未进行线上购物、真实用户资料测试或跨项目联合验收。
 
 设计参考了 [Monica](https://github.com/monicahq/monica) 的按人整理关系信息和 [Wishlist](https://github.com/cmintey/wishlist) 的明确心愿机制。未引入其代码或素材。
