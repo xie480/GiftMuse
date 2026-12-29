@@ -16,7 +16,7 @@ GiftMuse 会把相册列入重复清单，指出花生饼干触碰了哪条禁�
 
 ## 从空库走一遍
 
-使用本地源码即可，发布后也可从 [GiftMuse](https://github.com/xie480/GiftMuse) 克隆。进入含 `giftmuse.py` 的目录。准备 Windows、Python 3.11+（SQLite 须支持 serialize 和 deserialize） 和 IANA 时区数据。以下为 Windows PowerShell 示例。若首条时区检查失败，在自己的 Python 环境中运行 `python -m pip install tzdata` 再试。CLI 无需安装 Skill，也无需 EverDate 或 Finora。
+使用本地源码即可，也可从 [GiftMuse](https://github.com/xie480/GiftMuse) 克隆。进入含 `giftmuse.py` 的目录。准备 Windows、Python 3.11+（SQLite 须支持 serialize 和 deserialize） 和 IANA 时区数据。以下为 Windows PowerShell 示例。若首条时区检查失败，在自己的 Python 环境中运行 `python -m pip install tzdata` 再试。CLI 无需安装 Skill，也无需 EverDate 或 Finora。
 
 先把仓库相对路径 `fixtures/` 下的合成资料复制到包外新目录。以下授权仅用于示例。
 
@@ -94,6 +94,6 @@ $env:GIFTMUSE_TEST_DIR = $dir
 python -B -m unittest -v
 ```
 
-Windows、Python 3.13.7 下 8 组真实 CLI 合成测试通过，覆盖密文抽查、跨进程恢复、旧库与损坏文件拒写、协议往返、竞争更正、隐私、心愿与回执、预算和来源时限。未进行线上购物、真实用户资料测试或跨项目联合验收。
+Windows、Python 3.13.7 下 8 组真实 CLI 合成测试通过，覆盖密文抽查、跨进程恢复、旧库与损坏文件拒写、协议往返、竞争更正、隐私、心愿与回执、预算和来源时限。已用两个实际 CLI 在全新合成库中验证 EverDate 双向档案和纪念日导入导出，原始数据完全相等，两库磁盘均为密文。未进行线上购物、真实用户资料测试或 Finora 实际联动。
 
 设计参考了 [Monica](https://github.com/monicahq/monica) 的按人整理关系信息和 [Wishlist](https://github.com/cmintey/wishlist) 的明确心愿机制。未引入其代码或素材。

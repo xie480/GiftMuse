@@ -16,7 +16,7 @@ A friend enjoys photography, wants a handmade album and avoids peanuts. What if 
 
 ## Try it locally
 
-Use the local source tree or clone [GiftMuse](https://github.com/xie480/GiftMuse) once published. Open PowerShell in the folder containing `giftmuse.py`. Use Windows and Python 3.11+ with SQLite serialization and deserialization support and IANA time zone data. If the time zone check fails, run `python -m pip install tzdata` in your own environment and retry. No installed Skill, EverDate or Finora is required.
+Use the local source tree or clone [GiftMuse](https://github.com/xie480/GiftMuse). Open PowerShell in the folder containing `giftmuse.py`. Use Windows and Python 3.11+ with SQLite serialization and deserialization support and IANA time zone data. If the time zone check fails, run `python -m pip install tzdata` in your own environment and retry. No installed Skill, EverDate or Finora is required.
 
 Copy the synthetic examples from the repository's relative `fixtures/` directory to a fresh external directory. The confirmations below apply only to demo records.
 
@@ -94,6 +94,6 @@ $env:GIFTMUSE_TEST_DIR = $dir
 python -B -m unittest -v
 ```
 
-Eight synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, costs, sources and dates. No live shopping, personal records or cross-project acceptance tests were involved.
+Eight synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, costs, sources and dates. Independent tests using both actual CLIs with new synthetic databases verified exact profile and occasion round-trips with EverDate and encrypted on-disk storage in both tools. Live shopping, personal records and actual Finora integration remain unverified.
 
 Design references include person-centered records in [Monica](https://github.com/monicahq/monica) and explicit wishes in [Wishlist](https://github.com/cmintey/wishlist). No code or assets were imported.
