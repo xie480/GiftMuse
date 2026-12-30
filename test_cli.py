@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -250,3 +250,72 @@ class AdvisorTests(unittest.TestCase):
         item.update(price=0, extras=0, currency="CNY")
         self.request.update(budget=0, item_cap=0)
         self.assertEqual(self.cli("plan", "-", data=self.request)["choices"][0]["total"], 0)
+
+    def test_local_day_and_cutoff(self):
+        """同一时刻跨日期表示仍按纪念日当地日判断，过期证据和截止日分别拦截。"""
+        local = self.now.astimezone(ZoneInfo("Asia/Shanghai"))
+        today = local.date()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        # 选取跨越日界线的偏移量，确保文本中的日期与当地日期不同。
+        offset = -12 if local.hour < 20 else 14
+        checked = self.now.astimezone(timezone(timedelta(hours=offset)))
+        self.assertNotEqual(checked.date(), today)
+        occasion = dict(fixture("occasion"), occasion_id="today", date=today.isoformat())
+        self.save(occasion)
+        item = self.request["candidates"][0]
+        self.request.update(occasion_id="today", candidates=[item])
+        item.update(category="product", channel="fixture", url="https://shop.invalid/demo",
+                    checked_at=checked.isoformat(), ready_by=today.isoformat(), order_by=today.isoformat())
+        args = ("plan", "-", "--trust-host", "shop.invalid")
+        result = self.cli(*args, data=self.request)
+        self.assertEqual(len(result["choices"]), 1)
+        self.assertEqual(result["deadline"], today.isoformat())
+        item.update(checked_at=(checked - timedelta(days=1)).isoformat(), order_by=yesterday,
+                    ready_by=(today + timedelta(days=1)).isoformat())
+        blocks = self.cli(*args, data=self.request)["rejected"][0]["blocked"]
+        self.assertCountEqual(blocks, ["需当日复核来源、费用与进度", "下单或预约截止日未知或已过",
+                                       "预计到货或完成时间未知、已过或太晚"])
+        item.update(arrived_on=today.isoformat())
+        result = self.cli(*args, data=self.request)
+        self.assertEqual(result["rejected"][0]["blocked"], ["需当日复核来源、费用与进度"])
+
+    def test_owner_and_revision(self):
+        """同一档案两次送礼共用历史，其他人及失效修订不能污染推荐。"""
+        other = fixture("person")
+        other["person"]["id"] = "another"
+        self.save(other)
+        self.save(dict(fixture("occasion"), person_id="another"), "--replace", "2", fail=True)
+        self.cli("plan", "-", data=dict(self.request, person_id="another"), fail=True)
+        self.save(dict(fixture("occasion"), occasion_id="second", date="2099-07-01"))
+        self.request["occasion_id"] = "second"
+        wish = fixture("wish")
+        receipt = fixture("receipt")
+        versions = {}
+        for record in (wish, receipt):
+            rev = self.save(record)["revision"]
+            versions[record["schema"]] = str(rev)
+            self.save(dict(record, person_id="another"), "--replace", str(rev), fail=True)
+            self.save(dict(record, item="更正"), fail=True)
+        result = self.cli("plan", "-", data=self.request)
+        self.assertIn("已有送礼记录", result["rejected"][0]["blocked"][0])
+        self.assertEqual(result["deadline"], "2099-07-01")
+        original = versions[receipt["schema"]]
+        self.save(dict(receipt, item="更正"), "--replace", original)
+        self.save(receipt, "--replace", original, fail=True)
+        self.save(dict(receipt, id="other-receipt", person_id="another"))
+        result = self.cli("plan", "-", data=self.request)
+        self.assertIn("已确认心愿", result["choices"][0]["reasons"])
+        self.assertEqual(result["choices"][0]["candidate"]["item"], wish["item"])
+
+    def test_failed_replace(self):
+        """Windows 持有读句柄时替换失败，原密文、记录和目录应保持不变。"""
+        before = self.db.read_bytes()
+        names = set(self.folder.iterdir())
+        with self.db.open("rb"):
+            self.save(fixture("wish"), fail=True)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(set(self.folder.iterdir()), names)
+        self.cli("history", "gift_wish_v1", "w1", fail=True)
+        self.assertEqual(self.save(fixture("wish"))["status"], "confirmed")
+        self.cli("export", "gift_wish_v1", "w1", self.folder / "wish.json", "--confirm", fail=True)
+        self.assertEqual(set(self.folder.iterdir()), names)

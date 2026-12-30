@@ -54,9 +54,11 @@ Use a separate private directory and a fresh database for personal use. Start wi
 | budget, item_cap, currency | Total ceiling, base price ceiling and uppercase three-letter currency. Use integer minor units throughout, e.g. 10000 for CNY 100 |
 | item, category, tags | Unique name and one of product, handmade, experience or surprise. Include accurate relationship, occasion, interest and preference tags |
 | risks, size | Unknown risks use null, reviewed with none known uses []. Top-level size is the recipient's, candidate size is the offered variant. Candidate null means sizing is irrelevant |
-| price, extras | Base price and combined shipping, tax or other costs. Unknown costs use null. Exact limits pass. No currency conversion |
+| price, extras | Base price and combined shipping, tax or other costs. Unknown costs use null. Each known amount must be a nonnegative integer even when the other is missing. Exact limits pass. No currency conversion |
 | channel, url, checked_at | Supply a channel, a specific HTTPS page and today's check time. Append `--trust-host shop.example` per approved host. For self-provided non-products use the literal 自备 and null URL. A same-day check is still required |
 | ready_by, order_by, arrived_on | Latest estimated completion or delivery, booking or order cutoff, and user-confirmed arrival. Use null for unknown dates. Until arrival, supply a valid estimate and an unexpired cutoff for external offers |
+
+Risk terms never earn preference points. A listed risk with an empty taboo list is treated as unknown. A risk term contained in a longer taboo phrase also blocks the option pending review. Use individual risk terms and set risks to null when uncertain. A missing keyword match cannot establish safety.
 
 Confirmed wishes rank first, followed by match count and lower total cost. Candidates need at least one match. Names ignore case and whitespace. Taboos use substring matching. Review aliases, ingredients, cross-contact and size conversions manually. The offline CLI cannot establish site accessibility, seller trust or delivery. An authorized agent should open specific official listings, check local pricing and timing, and cite links and check times. Leave gaps explicit.
 
@@ -94,6 +96,6 @@ $env:GIFTMUSE_TEST_DIR = $dir
 python -B -m unittest -v
 ```
 
-Eight synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, costs, sources and dates. Independent tests using both actual CLIs with new synthetic databases verified exact profile and occasion round-trips with EverDate and encrypted on-disk storage in both tools. Live shopping, personal records and actual Finora integration remain unverified.
+Fourteen synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, partial quotes, risk matching, time zones, record ownership and failed file replacement. Earlier independent tests using both actual CLIs with new synthetic databases verified exact profile and occasion round-trips with EverDate and encrypted on-disk storage in both tools. Live shopping, personal records and actual Finora integration remain unverified.
 
 Design references include person-centered records in [Monica](https://github.com/monicahq/monica) and explicit wishes in [Wishlist](https://github.com/cmintey/wishlist). No code or assets were imported.
