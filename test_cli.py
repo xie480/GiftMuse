@@ -202,3 +202,51 @@ class AdvisorTests(unittest.TestCase):
             output = self.folder / "blocked.json"
             self.cli("export", "relationship_profile_v1", "demo", output, "--confirm", db=legacy, fail=True)
             self.assertFalse(output.exists())
+
+    def test_risk_is_not_interest(self):
+        """风险描述不能充当个性化理由，空档案不能证明已排除风险。"""
+        item = self.request["candidates"][0]
+        self.request["candidates"] = [item]
+        item.update(tags=[], risks=["摄影"])
+        self.assertFalse(self.cli("plan", "-", data=self.request)["choices"])
+        person = fixture("person")
+        person["person"]["taboos"] = []
+        self.save(person, "--replace", "1")
+        item.update(tags=["摄影"], risks=["花生"])
+        result = self.cli("plan", "-", data=self.request)
+        self.assertFalse(result["choices"])
+        self.assertIn("禁忌未知", result["rejected"][0]["blocked"][0])
+        item.update(risks=[])
+        self.assertEqual(len(self.cli("plan", "-", data=self.request)["choices"]), 1)
+
+    def test_partial_taboo(self):
+        """档案写成完整短语时，较短的风险词须触发人工核对。"""
+        person = fixture("person")
+        person["person"]["taboos"] = ["花生过敏"]
+        self.save(person, "--replace", "1")
+        item = self.request["candidates"][2]
+        self.request["candidates"] = [item]
+        result = self.cli("plan", "-", data=self.request)
+        self.assertFalse(result["choices"])
+        self.assertIn("需核对", result["rejected"][0]["blocked"][0])
+
+    def test_incomplete_amounts(self):
+        """缺一项费用也要校验另一项，不漏报已知单价超限。"""
+        item = self.request["candidates"][0]
+        self.request["candidates"] = [item]
+        for price, extras in ((-1, None), (None, False), (1.5, None)):
+            with self.subTest(price=price, extras=extras):
+                item.update(price=price, extras=extras)
+                self.cli("plan", "-", data=self.request, fail=True)
+        item.update(price=9001, extras=None)
+        blocks = self.cli("plan", "-", data=self.request)["rejected"][0]["blocked"]
+        self.assertCountEqual(blocks, ["单价过高", "费用不完整"])
+        item.update(price=None, extras=10001)
+        blocks = self.cli("plan", "-", data=self.request)["rejected"][0]["blocked"]
+        self.assertIn("已知费用超预算", blocks)
+        item.update(price=11000, extras=0, currency="USD")
+        blocks = self.cli("plan", "-", data=self.request)["rejected"][0]["blocked"]
+        self.assertEqual(blocks, ["币种不符"])
+        item.update(price=0, extras=0, currency="CNY")
+        self.request.update(budget=0, item_cap=0)
+        self.assertEqual(self.cli("plan", "-", data=self.request)["choices"][0]["total"], 0)

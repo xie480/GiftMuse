@@ -203,10 +203,18 @@ def evaluate(candidate, person, occasion, records, request, budget, today, zone)
         blocks.append("成分或风险未确认")
         risks = []
     strings(risks)
-    searchable = [normalize(v) for v in [item, *tags, *risks]]
+    # 风险只用于拦截，不能把风险描述当作推荐依据。
+    searchable = [normalize(v) for v in [item, *tags]]
+    hazards = [normalize(v) for v in risks]
+    if hazards and not person["taboos"]:
+        blocks.append("禁忌未知，需核对已列风险")
     for taboo in person["taboos"]:
-        if any(normalize(taboo) in value for value in searchable):
+        term = normalize(taboo)
+        if any(term in value for value in searchable + hazards):
             blocks.append("禁忌或过敏：" + taboo)
+        elif any(value in term for value in hazards):
+            # 例如“花生”是“花生过敏”的一部分，不能据此推定安全或确诊。
+            blocks.append("风险与禁忌部分匹配，需核对：" + taboo)
     if candidate["size"] is not None:
         if string(candidate["size"]) != request["size"]:
             blocks.append("尺寸不符或未知")
@@ -214,14 +222,21 @@ def evaluate(candidate, person, occasion, records, request, budget, today, zone)
     total = None
     if string(candidate["currency"]) != request["currency"]:
         blocks.append("币种不符")
+    for cost in (price, extras):
+        if cost is not None:
+            amount(cost)
     if price is None or extras is None:
         blocks.append("费用不完整")
     else:
-        total = amount(price) + amount(extras)
-        if price > request["item_cap"]:
+        total = price + extras
+    # 仅同币种可比。即使报价不完整，已知费用也可能单独超过上限。
+    if candidate["currency"] == request["currency"]:
+        if price is not None and price > request["item_cap"]:
             blocks.append("单价过高")
-        if total > budget:
+        if total is not None and total > budget:
             blocks.append("含附加费用超预算")
+        elif total is None and any(cost is not None and cost > budget for cost in (price, extras)):
+            blocks.append("已知费用超预算")
     issue = evidence(candidate, request["trusted_hosts"], today, zone)
     if issue:
         blocks.append(issue)
