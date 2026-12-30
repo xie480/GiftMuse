@@ -99,3 +99,7 @@ python -B -m unittest -v
 Windows、Python 3.13.7 下 14 组真实 CLI 合成测试通过，覆盖密文抽查、跨进程恢复、旧库与损坏文件拒写、协议往返、竞争更正、隐私、心愿与回执、不完整报价、风险词误匹配、跨时区截止日、跨档案归属及文件替换失败后的原库保护。此前已用两个实际 CLI 在全新合成库中验证 EverDate 双向档案和纪念日导入导出，原始数据完全相等，两库磁盘均为密文。未进行线上购物、真实用户资料测试或 Finora 实际联动。
 
 设计参考了 [Monica](https://github.com/monicahq/monica) 的按人整理关系信息和 [Wishlist](https://github.com/cmintey/wishlist) 的明确心愿机制。未引入其代码或素材。
+
+## 许可协议
+
+本项目采用 [MIT License](LICENSE)。

@@ -99,3 +99,7 @@ python -B -m unittest -v
 Fourteen synthetic CLI tests passed on Windows with Python 3.13.7, covering ciphertext inspection, cross-process recovery, rejection of legacy or damaged files, exchange, concurrent corrections, privacy, wishes, receipts, partial quotes, risk matching, time zones, record ownership and failed file replacement. Earlier independent tests using both actual CLIs with new synthetic databases verified exact profile and occasion round-trips with EverDate and encrypted on-disk storage in both tools. Live shopping, personal records and actual Finora integration remain unverified.
 
 Design references include person-centered records in [Monica](https://github.com/monicahq/monica) and explicit wishes in [Wishlist](https://github.com/cmintey/wishlist). No code or assets were imported.
+
+## License
+
+This project is distributed under the [MIT License](LICENSE).
