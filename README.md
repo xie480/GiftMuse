@@ -1,8 +1,10 @@
-# GiftMuse · 送礼顾问
+<h1 align="center">GiftMuse · 送礼顾问</h1>
 
-[English](README.en.md) · [快速运行](#从空库走一遍) · [填写方案](#换成自己的方案) · [隐私与交换](#谁可以看到哪些数据) · [验证](#验证范围)
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-[Agent 工作指引](SKILL.md) · [候选示例](fixtures/plan.json) · [回归用例](test_cli.py)
+<p align="center"><a href="#从空库走一遍">快速运行</a> · <a href="#换成自己的方案">填写方案</a> · <a href="#谁可以看到哪些数据">隐私与交换</a> · <a href="#验证范围">验证</a></p>
+
+<p align="center"><a href="SKILL.md">Agent 工作指引</a> · <a href="fixtures/plan.json">候选示例</a> · <a href="test_cli.py">回归用例</a></p>
 
 | 你想做什么 | GiftMuse 能帮你做什么 |
 |---|---|

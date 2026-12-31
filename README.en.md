@@ -1,8 +1,10 @@
-# GiftMuse · A personal gift adviser
+<h1 align="center">GiftMuse · A personal gift adviser</h1>
 
-[简体中文](README.md) · [Quick start](#try-it-locally) · [Inputs](#prepare-a-recommendation) · [Privacy](#control-the-handoff) · [Tests](#verification)
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-[Agent guide in Chinese](SKILL.md) · [Candidate file](fixtures/plan.json) · [CLI tests](test_cli.py)
+<p align="center"><a href="#try-it-locally">Quick start</a> · <a href="#prepare-a-recommendation">Inputs</a> · <a href="#control-the-handoff">Privacy</a> · <a href="#verification">Tests</a></p>
+
+<p align="center"><a href="SKILL.md">Agent guide in Chinese</a> · <a href="fixtures/plan.json">Candidate file</a> · <a href="test_cli.py">CLI tests</a></p>
 
 | Goal | What GiftMuse does |
 |---|---|
